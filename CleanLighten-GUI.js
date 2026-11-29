@@ -95,7 +95,7 @@ function clAddFilesTo( treeBox )
    if ( !d.execute() )
       return;
    const existing = clListed( treeBox );
-   d.fileNames.filter( f => existing.indexOf( f ) < 0 && !File.extractName( f ).startsWith( "._" ) )
+   d.filePaths.filter( f => existing.indexOf( f ) < 0 && !File.extractName( f ).startsWith( "._" ) )
               .forEach( f => clAddNode( treeBox, f ) );
 }
 
@@ -182,7 +182,7 @@ class ClDialog extends Dialog
          const files = this.listedFiles();
          d.initialPath = this.outputEdit.text.trim() || ( files.length > 0 ? clDefaultOutputPath( files[ 0 ] ) : "" );
          if ( d.execute() )
-            this.outputEdit.text = d.fileName;
+            this.outputEdit.text = d.filePath;
       };
       const outputSizer = new HorizontalSizer;
       outputSizer.spacing = 4;

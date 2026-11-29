@@ -83,7 +83,7 @@ MIT ライセンス（[LICENSE](LICENSE)）
 ## テスト
 
 ```text
-node --test tests/*.test.js                 # 数値処理、ダーク関連、文言（33件）
+node --test tests/*.test.js                 # 数値処理、ダーク関連、文言（34件）
 PixInsight -n --automation-mode --force-exit -r=tests/CleanLighten-E2ETest.js
                                             # 合成データでの一連の処理、ダークあり・なし（結果は $TMPDIR/CleanLighten-e2e.txt）
 ```

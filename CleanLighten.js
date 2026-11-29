@@ -112,9 +112,8 @@ function clUnattended( args )
 
 function clMain()
 {
-   // Runtime.jsArguments replaces the deprecated global jsArguments (kept for older versions)
-   const hasRuntime = typeof Runtime !== "undefined" && Runtime.jsArguments !== undefined;
-   const args = hasRuntime ? Runtime.jsArguments : ( ( typeof jsArguments !== "undefined" ) ? jsArguments : [] );
+   // Runtime.jsArguments replaces the deprecated global (PixInsight 1.9.6 is required above)
+   const args = Runtime.jsArguments || [];
    if ( args.length > 0 )
    {
       clUnattended( args );

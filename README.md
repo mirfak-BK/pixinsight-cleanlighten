@@ -83,7 +83,7 @@ MIT License, see [LICENSE](LICENSE).
 ## Tests
 
 ```text
-node --test tests/*.test.js                 # numeric code, dark helpers and texts (33 tests)
+node --test tests/*.test.js                 # numeric code, dark helpers and texts (34 tests)
 PixInsight -n --automation-mode --force-exit -r=tests/CleanLighten-E2ETest.js
                                             # whole pipeline on synthetic data, with and without darks ($TMPDIR/CleanLighten-e2e.txt)
 ```

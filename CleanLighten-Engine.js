@@ -4,7 +4,7 @@
 // ----------------------------------------------------------------------------
 
 const CL_TITLE = "CleanLighten";
-const CL_VERSION = "1.2.0";
+const CL_VERSION = "1.2.1";
 const CL_READ_HINTS = "";                 // camera raw files are read with the user's RAW preferences
 const CL_OUTPUT_SUFFIX = "_lighten";
 const CL_MAP_SUFFIX = "_rejected";
