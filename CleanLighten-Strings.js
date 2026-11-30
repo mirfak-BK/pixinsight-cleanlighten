@@ -64,6 +64,10 @@ const CL_STRINGS = {
       mapCheck: "Also save a map of the rejected pixels (_rejected.xisf)",
       mapTip: "<p>For checking: shows in what fraction of the frames each pixel was rejected. " +
               "Firefly trails must not appear in it.</p>",
+      secondCheck: "Also save the composite without the brightest value (_second)",
+      secondTip: "<p>Every pixel gets its second-brightest value instead of the maximum, so a light point that is in " +
+                 "one frame only is not in it. Use it as a layer in an image editor to paint over a light point that " +
+                 "should not be in the composite. Saved next to the result, in the same format.</p>",
       openResult: "Open the result in PixInsight",
       run: "Combine",
       close: "Close",
@@ -76,7 +80,8 @@ const CL_STRINGS = {
       resultDark: "<p>Dark subtracted: %d dark frame(s), pedestal %d DN. Hot pixels left over by the dark: %d photosite(s) corrected.</p>",
       writtenMasterDark: "<p>Master dark: %s</p>",
       written: "<p>Written: %s</p>",
-      writtenMap: "<p>Rejection map: %s</p>"
+      writtenMap: "<p>Rejection map: %s</p>",
+      writtenSecond: "<p>Composite without the brightest value: %s</p>"
    },
    ja: {
       language: "言語:",
@@ -132,6 +137,10 @@ const CL_STRINGS = {
       mapCheck: "除外した画素のマップも保存する（_rejected.xisf）",
       mapTip: "<p>確認用：各画素が何割のフレームで除外されたかを示します。" +
               "ここにホタルの光跡が写っていなければ正しく動いています。</p>",
+      secondCheck: "最大値を除いた合成も保存する（_second）",
+      secondTip: "<p>各画素の最大値の代わりに2番目に明るい値を使った合成です。1フレームにしかない光点は入りません。" +
+                 "画像編集ソフトのレイヤーとして使い、合成結果に残った不要な光点を部分的に置き換えるのに使います。" +
+                 "結果と同じ場所に同じ形式で保存します。</p>",
       openResult: "結果をPixInsightで開く",
       run: "合成",
       close: "閉じる",
@@ -144,7 +153,8 @@ const CL_STRINGS = {
       resultDark: "<p>ダークを引きました：ダーク%d枚、ペデスタル %d DN。ダークで取り切れなかったホットピクセル：%d画素を補正。</p>",
       writtenMasterDark: "<p>マスターダーク：%s</p>",
       written: "<p>書き出しました：%s</p>",
-      writtenMap: "<p>除外マップ：%s</p>"
+      writtenMap: "<p>除外マップ：%s</p>",
+      writtenSecond: "<p>最大値を除いた合成：%s</p>"
    }
 };
 

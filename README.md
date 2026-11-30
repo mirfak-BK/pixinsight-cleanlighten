@@ -52,6 +52,8 @@ Run `CleanLighten.js` (Script > Execute Script File...), add the frames **in sho
 
 Output: `.xisf` / `.fits` (32-bit float) or `.tif` (16-bit).
 
+**Composite without the brightest value:** "Also save the composite without the brightest value" writes `_second` next to the result, in the same format: every pixel gets its second-brightest value instead of the maximum, so a light point that is in one frame only is not in it. If an unwanted light point is left in the composite, put this file under it as a layer in an image editor and paint it through there (a layer mask), keeping the result everywhere else.
+
 ### Dark frames
 
 Add dark frames (same camera, exposure, ISO and temperature) to subtract them like WBPP does. Without a dark, warm pixels that are too faint to be detected in a single frame stay in the composite: on a Canon R6 Mark II test set (30 × 20 s) about 2,000 of them, against about 350 isolated points (none of them from the sensor) with the dark.
@@ -68,10 +70,10 @@ Frames already calibrated by WBPP can also be used: give the individual calibrat
 ## Unattended
 
 ```text
-PixInsight -n --automation-mode --force-exit -r="CleanLighten.js,--out=<file>[,--size=1|3|5][,--sigma=5][,--sharp=3][,--area=0][,--drift=3][,--hot=on|off][,--hot-frac=0.5][,--dark=<dark>]...[,--save-dark][,--map][,--lang=en|ja],<frame1>,<frame2>,..."
+PixInsight -n --automation-mode --force-exit -r="CleanLighten.js,--out=<file>[,--size=1|3|5][,--sigma=5][,--sharp=3][,--area=0][,--drift=3][,--hot=on|off][,--hot-frac=0.5][,--dark=<dark>]...[,--save-dark][,--second][,--map][,--lang=en|ja],<frame1>,<frame2>,..."
 ```
 
-`--dark=` may be repeated (one file: master dark; several: integrated). A JSON summary is written to `<out>.json`, errors to `<out>.error.txt`. `tests/run-headless.sh <out> "<options>" [dark:<dark>...] <frames...>` does the same with paths that contain spaces.
+`--dark=` may be repeated (one file: master dark; several: integrated). `--second` also writes the composite without the brightest value. A JSON summary is written to `<out>.json`, errors to `<out>.error.txt`. `tests/run-headless.sh <out> "<options>" [dark:<dark>...] <frames...>` does the same with paths that contain spaces.
 
 ## Limits
 
@@ -87,7 +89,7 @@ MIT License, see [LICENSE](LICENSE).
 ## Tests
 
 ```text
-node --test tests/*.test.js                 # numeric code, calibration and texts (52 tests)
+node --test tests/*.test.js                 # numeric code, calibration, composite and texts (57 tests)
 PixInsight -n --automation-mode --force-exit -r=tests/CleanLighten-E2ETest.js
                                             # whole pipeline on synthetic data, with and without darks ($TMPDIR/CleanLighten-e2e.txt)
 ```

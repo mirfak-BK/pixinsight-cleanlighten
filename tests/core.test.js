@@ -3,6 +3,7 @@
 const test = require( "node:test" );
 const assert = require( "node:assert/strict" );
 const core = require( "../CleanLighten-Core.js" );
+const stackLib = require( "../CleanLighten-Stack.js" );
 
 function rng( seed )
 {
@@ -91,16 +92,16 @@ function cleanLighten( frames, radius, hot )
       frames.forEach( f => core.clFindDefects( f, W, H, options( f, radius ), [], null ).mask.forEach( ( m, i ) => { counts[ i ] += m; } ) );
       hotMask = core.clDilate( core.clHotMask( counts, frames.length, 0.5 ), W, H, radius > 0 ? 1 : 0 );
    }
-   const stack = core.clCreateStack( W, H, 1 );
+   const stack = stackLib.clCreateStack( W, H, 1 );
    const stats = [];
    frames.forEach( ( f, k ) =>
    {
       const neighbours = [ frames[ k - 1 ], frames[ k + 1 ] ].filter( n => n );
       const d = core.clFindDefects( f, W, H, options( f, radius ), neighbours, hotMask );
       stats.push( d );
-      core.clAccumulate( stack, [ f ], core.clUnion( core.clDilate( d.mask, W, H, core.clMaskGrowth( radius ) ), hotMask ) );
+      stackLib.clAccumulate( stack, [ f ], core.clUnion( core.clDilate( d.mask, W, H, core.clMaskGrowth( radius ) ), hotMask ) );
    } );
-   return { result: core.clFinishStack( stack, radius ), stats: stats };
+   return { result: stackLib.clFinishStack( stack, radius ), stats: stats };
 }
 
 function plainMax( frames )
@@ -334,15 +335,15 @@ test( "clSampleIndices spreads the samples over the sequence", () =>
 
 test( "clAccumulate skips excluded pixels and clFinishStack fills never-used pixels", () =>
 {
-   const w = 5, h = 5, stack = core.clCreateStack( w, h, 1 );
+   const w = 5, h = 5, stack = stackLib.clCreateStack( w, h, 1 );
    const a = new Float32Array( 25 ).fill( 0.2 ), b = new Float32Array( 25 ).fill( 0.3 );
    a[ 12 ] = 1; b[ 12 ] = 1;
    const exclude = new Uint8Array( 25 );
    exclude[ 12 ] = 1;
-   core.clAccumulate( stack, [ a ], exclude );
-   core.clAccumulate( stack, [ b ], exclude );
-   assert.throws( () => core.clAccumulate( stack, [ a, b ], null ), /Channel count/ );
-   const done = core.clFinishStack( stack, 0 );
+   stackLib.clAccumulate( stack, [ a ], exclude );
+   stackLib.clAccumulate( stack, [ b ], exclude );
+   assert.throws( () => stackLib.clAccumulate( stack, [ a, b ], null ), /Channel count/ );
+   const done = stackLib.clFinishStack( stack, 0 );
    assert.equal( done.filled, 1 );
    assert.ok( Math.abs( done.planes[ 0 ][ 12 ] - 0.3 ) < 1e-6 );
    assert.ok( Math.abs( done.planes[ 0 ][ 0 ] - 0.3 ) < 1e-6 );
@@ -591,16 +592,16 @@ test( "a cosmic ray on a one-frame firefly is repaired from that frame, leaving 
 {
    const frames = bokehFrames( 52 );
    [ 0, 1, 2 ].forEach( c => { frames[ 1 ][ c ][ 60 * W + 80 ] += 1.5; } );   // a white hit in the middle of the blob
-   const stack = core.clCreateStack( W, H, 3 );
+   const stack = stackLib.clCreateStack( W, H, 3 );
    frames.forEach( ( f, k ) =>
    {
       const planes = frames.map( core.clDetectionPlane );
       const o = colourOptions( f, 1 );
       const neighbours = [ planes[ k - 1 ], planes[ k + 1 ] ].filter( p => p );
       const mask = core.clDilate( core.clFindDefects( planes[ k ], W, H, o, neighbours, null ).mask, W, H, core.clMaskGrowth( 1 ) );
-      core.clAccumulate( stack, f, mask );
-      core.clRepairInto( stack, f, mask, null );
+      stackLib.clAccumulate( stack, f, mask );
+      stackLib.clRepairInto( stack, f, mask, null );
    } );
-   const out = core.clFinishStack( stack, 1 ).planes;
+   const out = stackLib.clFinishStack( stack, 1 ).planes;
    assert.ok( Math.abs( at( out[ 1 ], 80, 60 ) - ( BG + 0.3 ) ) < 0.05, "middle of the blob: " + at( out[ 1 ], 80, 60 ) );
 } );

@@ -8,7 +8,7 @@
 //
 // Interactive: run the script and use the dialog.
 // Unattended:  -r="CleanLighten.js,--out=<file>[,--size=1|3|5][,--sigma=<k>][,--sharp=<s>][,--area=<px>]
-//                 [,--drift=<px>][,--hot=on|off][,--hot-frac=<f>][,--dark=<file>]...[,--save-dark][,--map]
+//                 [,--drift=<px>][,--hot=on|off][,--hot-frac=<f>][,--dark=<file>]...[,--save-dark][,--second][,--map]
 //                 [,--lang=en|ja],<frame>,<frame>,..."
 //              --dark may be repeated: one file is a master dark, several are integrated.
 //              A JSON summary is written to <out>.json (errors to <out>.error.txt).
@@ -27,6 +27,7 @@ CoreApplication.ensureMinimumVersion( 1, 9, 6 );
 #include <pjsr/utility/ScriptErrors.js>
 
 #include "CleanLighten-Core.js"
+#include "CleanLighten-Stack.js"
 #include "CleanLighten-Calibration.js"
 #include "CleanLighten-Strings.js"
 #include "CleanLighten-Engine.js"
@@ -50,10 +51,12 @@ function clParseArguments( args )
    p.openResult = false;
    for ( const a of args )
    {
-      if ( a === "--map" || a === "--save-dark" )
+      if ( a === "--map" || a === "--save-dark" || a === "--second" )
       {
          if ( a === "--map" )
             p.saveMap = true;
+         else if ( a === "--second" )
+            p.saveSecond = true;
          else
             p.saveMasterDark = true;
          continue;
@@ -62,7 +65,7 @@ function clParseArguments( args )
       if ( !m )
       {
          if ( a.startsWith( "--" ) )
-            throw new Error( "Unknown option: " + a + " (use --out=, --size=, --sigma=, --sharp=, --area=, --drift=, --hot=on|off, --hot-frac=, --dark=, --save-dark, --map, --lang=en|ja)" );
+            throw new Error( "Unknown option: " + a + " (use --out=, --size=, --sigma=, --sharp=, --area=, --drift=, --hot=on|off, --hot-frac=, --dark=, --save-dark, --second, --map, --lang=en|ja)" );
          p.files.push( a );
          continue;
       }

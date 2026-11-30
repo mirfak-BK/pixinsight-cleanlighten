@@ -12,6 +12,7 @@
 
 #include <pjsr/utility/ScriptErrors.js>
 #include "../CleanLighten-Core.js"
+#include "../CleanLighten-Stack.js"
 #include "../CleanLighten-Calibration.js"
 #include "../CleanLighten-Strings.js"
 #include "../CleanLighten-Engine.js"
@@ -205,6 +206,7 @@ function e2eMain()
       p.files = files;
       p.outputPath = dir + "/result.xisf";
       p.saveMap = true;
+      p.saveSecond = true;
       console.beginLog();
       const s = clRun( p );
       const consoleText = console.endLog().toString();
@@ -229,6 +231,25 @@ function e2eMain()
             ++trailKept;
       }
       check( trailKept === trailTotal, format( "firefly trail kept and never rejected (%d/%d points)", trailKept, trailTotal ) );
+      // the second-brightest composite: next to the result, never above it, without the one-frame trail
+      const second = File.exists( s.second ) ? clReadImage( s.second ) : null;
+      let secondAbove = 0, trailInSecond = 0;
+      if ( second !== null )
+      {
+         for ( let c = 0; c < 3; ++c )
+            for ( let i = 0; i < E2E_W * E2E_H; ++i )
+               if ( second.planes[ c ][ i ] > out.planes[ c ][ i ] + 1e-6 )
+                  ++secondAbove;
+         for ( let t = 0.1; t <= 0.9001; t += 0.1 )
+         {
+            const x = Math.round( E2E_TRAIL.from[ 0 ] + t * ( E2E_TRAIL.to[ 0 ] - E2E_TRAIL.from[ 0 ] ) );
+            const y = Math.round( E2E_TRAIL.from[ 1 ] + t * ( E2E_TRAIL.to[ 1 ] - E2E_TRAIL.from[ 1 ] ) );
+            if ( at( second.planes, x, y ) > E2E_BG + 0.1 )
+               ++trailInSecond;
+         }
+      }
+      check( second !== null && s.second.indexOf( "result_second.xisf" ) >= 0 && secondAbove === 0 && trailInSecond === 0,
+             format( "second-brightest composite written (%s), never above the result (%d), without the one-frame trail (%d)", s.second, secondAbove, trailInSecond ) );
       let starKept = 0;
       for ( let f = 0; f < E2E_FRAMES; ++f )
          if ( at( out.planes, E2E_STAR[ 0 ] + f, E2E_STAR[ 1 ] ) >= at( frames[ f ].planes, E2E_STAR[ 0 ] + f, E2E_STAR[ 1 ] ) - 1e-4 )

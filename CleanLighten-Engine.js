@@ -4,10 +4,11 @@
 // ----------------------------------------------------------------------------
 
 const CL_TITLE = "CleanLighten";
-const CL_VERSION = "1.3.0";
+const CL_VERSION = "1.4.0";
 const CL_READ_HINTS = "";                 // camera raw files are read with the user's RAW preferences
 const CL_OUTPUT_SUFFIX = "_lighten";
 const CL_MAP_SUFFIX = "_rejected";
+const CL_SECOND_SUFFIX = "_second";
 const CL_OUTPUT_FORMATS = { ".xisf": 32, ".fit": 32, ".fits": 32, ".fts": 32, ".tif": 16, ".tiff": 16 };
 
 class ClParameters
@@ -24,6 +25,7 @@ class ClParameters
    darkFiles = [];                        // none: no dark; one: a master dark; several: integrated first
    saveMasterDark = false;                // write the master dark integrated from several darks
    saveMap = false;
+   saveSecond = false;                    // also write the composite of the second-brightest values
    openResult = true;
    language = "";                         // unattended runs only (--lang)
 }
@@ -62,6 +64,13 @@ function clDefaultOutputPath( firstFile )
 {
    return File.extractDrive( firstFile ) + File.extractDirectory( firstFile ) + "/" +
           File.extractName( firstFile ) + CL_OUTPUT_SUFFIX + ".xisf";
+}
+
+/** The second-brightest composite: next to the output, in its format. */
+function clSecondPath( outputPath )
+{
+   return File.extractDrive( outputPath ) + File.extractDirectory( outputPath ) + "/" +
+          File.extractName( outputPath ) + CL_SECOND_SUFFIX + File.extractExtension( outputPath );
 }
 
 function clMapPath( outputPath )
@@ -223,7 +232,7 @@ function clFindHotPixels( p, width, height, channels, read )
 /** Pass 2: per frame cosmic ray rejection and maximum. */
 function clStackFrames( p, width, height, channels, hotMask, read )
 {
-   const stack = clCreateStack( width, height, channels );
+   const stack = clCreateStack( width, height, channels, p.saveSecond );
    const cache = new ClFrameCache( p.files, width, height, channels, read );
    const n = p.files.length;
    let cosmicRegions = 0, keptLarge = 0, keptNeighbour = 0;
@@ -284,6 +293,13 @@ function clRun( p )
                          format( "%s: %d isolated hot photosite(s) corrected after the dark (%d sigma)", CL_TITLE, dark.reader.cosmeticPixels, CL_COSMETIC_SIGMAS ) ] : [] );
       clWriteImage( output, done.planes, width, height, first.keywords, history );
       console.writeln( "Written: " + output );
+      const secondOutput = p.saveSecond ? clSecondPath( output ) : "";
+      if ( p.saveSecond )
+      {
+         clWriteImage( secondOutput, done.second, width, height, first.keywords,
+                       history.concat( [ format( "%s: second-brightest value of every pixel (the maximum left out)", CL_TITLE ) ] ) );
+         console.writeln( "Written: " + secondOutput );
+      }
       const mapOutput = p.saveMap ? clMapPath( output ) : "";
       if ( p.saveMap )
       {
@@ -295,7 +311,7 @@ function clRun( p )
          defectSize: p.defectSize, kSigma: p.kSigma, sharpness: p.sharpness, maxArea: clMaxArea( radius, p.maxArea ),
          drift: p.drift, hotPixels: hot ? hot.count : -1, hotSamples: hot ? hot.samples : 0, hotByDark: !!dark,
          cosmicRegions: stacked.cosmicRegions, keptLarge: stacked.keptLarge, keptNeighbour: stacked.keptNeighbour,
-         filled: done.filled, output: output, map: mapOutput,
+         filled: done.filled, output: output, second: secondOutput, map: mapOutput,
          darkFrames: dark ? dark.master.frames : 0, pedestalDN: dark ? Math.round( dark.reader.pedestal * 65535 ) : 0,
          bayerPattern: dark ? dark.reader.pattern : "", masterDark: dark ? dark.savedPath : "",
          cosmeticPixels: dark ? dark.reader.cosmeticPixels : 0,
@@ -341,6 +357,8 @@ function clReportHtml( s )
    if ( s.masterDark )
       html += format( clMsg( "writtenMasterDark" ), s.masterDark );
    html += format( clMsg( "written" ), s.output );
+   if ( s.second )
+      html += format( clMsg( "writtenSecond" ), s.second );
    if ( s.map )
       html += format( clMsg( "writtenMap" ), s.map );
    return html;

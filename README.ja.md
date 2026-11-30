@@ -52,6 +52,8 @@ PixInsight 1.9.6 以降が必要です。
 
 出力は `.xisf`／`.fits`（32ビット浮動小数点）または `.tif`（16ビット）です。
 
+**最大値を除いた合成:** 「最大値を除いた合成も保存する」をオンにすると、結果と同じ場所に同じ形式で `_second` を保存します。各画素の最大値の代わりに2番目に明るい値を使うので、1フレームにしかない光点は入りません。合成結果に不要な光点が残ったときは、画像編集ソフトでこのファイルを結果の下のレイヤーに置き、その部分だけレイヤーマスクで置き換えてください。
+
 ### ダーク
 
 ダークフレーム（フレームと同じカメラ・露出時間・ISO・温度）を追加すると、WBPPと同じ方法でダークを引きます。ダークなしでは、1枚ずつでは検出できない弱いホットピクセル（温かいピクセル）が合成結果に残ります。Canon R6 Mark II のテスト（20秒×30枚）では、ダークなしで約2,000個残りました。ダークありでは孤立した点は約350個で、そのうちセンサー由来のものはほぼありませんでした。
@@ -68,10 +70,10 @@ WBPPでキャリブレーション済みのフレームも使えます。イン�
 ## 無人実行
 
 ```text
-PixInsight -n --automation-mode --force-exit -r="CleanLighten.js,--out=<file>[,--size=1|3|5][,--sigma=5][,--sharp=3][,--area=0][,--drift=3][,--hot=on|off][,--hot-frac=0.5][,--dark=<dark>]...[,--save-dark][,--map][,--lang=en|ja],<frame1>,<frame2>,..."
+PixInsight -n --automation-mode --force-exit -r="CleanLighten.js,--out=<file>[,--size=1|3|5][,--sigma=5][,--sharp=3][,--area=0][,--drift=3][,--hot=on|off][,--hot-frac=0.5][,--dark=<dark>]...[,--save-dark][,--second][,--map][,--lang=en|ja],<frame1>,<frame2>,..."
 ```
 
-`--dark=` は繰り返し指定できます（1つならマスターダーク、複数なら合成）。結果の要約は `<out>.json`、エラーは `<out>.error.txt` に書き出します。`tests/run-headless.sh <out> "<options>" [dark:<dark>...] <frames...>` を使えば、パスに空白があっても同じことができます。
+`--dark=` は繰り返し指定できます（1つならマスターダーク、複数なら合成）。`--second` を付けると最大値を除いた合成も保存します。結果の要約は `<out>.json`、エラーは `<out>.error.txt` に書き出します。`tests/run-headless.sh <out> "<options>" [dark:<dark>...] <frames...>` を使えば、パスに空白があっても同じことができます。
 
 ## 制限
 
@@ -87,7 +89,7 @@ MIT ライセンス（[LICENSE](LICENSE)）
 ## テスト
 
 ```text
-node --test tests/*.test.js                 # 数値処理、キャリブレーション、文言（52件）
+node --test tests/*.test.js                 # 数値処理、キャリブレーション、合成、文言（57件）
 PixInsight -n --automation-mode --force-exit -r=tests/CleanLighten-E2ETest.js
                                             # 合成データでの一連の処理、ダークあり・なし（結果は $TMPDIR/CleanLighten-e2e.txt）
 ```

@@ -217,11 +217,16 @@ class ClDialog extends Dialog
       this.mapCheck.text = clMsg( "mapCheck" );
       this.mapCheck.checked = params.saveMap;
       this.mapCheck.toolTip = clMsg( "mapTip" );
+      this.secondCheck = new CheckBox( this );
+      this.secondCheck.text = clMsg( "secondCheck" );
+      this.secondCheck.checked = params.saveSecond;
+      this.secondCheck.toolTip = clMsg( "secondTip" );
       this.openCheck = new CheckBox( this );
       this.openCheck.text = clMsg( "openResult" );
       this.openCheck.checked = params.openResult;
       const checks = new VerticalSizer;
       checks.spacing = 4;
+      checks.add( this.secondCheck );
       checks.add( this.mapCheck );
       checks.add( this.openCheck );
       const checkRow = new HorizontalSizer;
@@ -329,6 +334,7 @@ class ClDialog extends Dialog
       p.drift = this.driftSpin.value;
       p.hotPixels = this.hotCheck.checked;
       p.hotFraction = clParseNumber( this.hotEdit, clMsg( "hotCheck" ) );
+      p.saveSecond = this.secondCheck.checked;
       p.saveMap = this.mapCheck.checked;
       p.openResult = this.openCheck.checked;
    }
