@@ -12,6 +12,7 @@
 
 #include <pjsr/utility/ScriptErrors.js>
 #include "../CleanLighten-Core.js"
+#include "../CleanLighten-Calibration.js"
 #include "../CleanLighten-Strings.js"
 #include "../CleanLighten-Engine.js"
 #include "../CleanLighten-Dark.js"
@@ -149,7 +150,8 @@ function e2eDarkTests( dir, check )
    const median = Float64Array.from( det ).sort()[ det.length >> 1 ];
    const atHot = det[ 75 * E2E_W + 150 ] - median, atCosmic = det[ E2E_CFA_COSMIC[ 2 ] * E2E_W + E2E_CFA_COSMIC[ 1 ] ] - median;
    check( atHot < 0.01 && atCosmic < 0.01, format( "hot pixel and cosmic ray gone after the dark (%.4f, %.4f)", atHot, atCosmic ) );
-   check( s.cosmicRegions === 1, "cosmic ray found in the CFA frames: " + s.cosmicRegions );
+   // a single-photosite hit is already corrected on the CFA data (cosmetic correction) or found as a cosmic ray
+   check( s.cosmicRegions + s.cosmeticPixels >= 1, format( "cosmic ray corrected or found in the CFA frames (%d corrected photosites, %d regions)", s.cosmeticPixels, s.cosmicRegions ) );
    let message = "";
    try
    {

@@ -4,7 +4,7 @@
 // ----------------------------------------------------------------------------
 
 const CL_TITLE = "CleanLighten";
-const CL_VERSION = "1.2.1";
+const CL_VERSION = "1.3.0";
 const CL_READ_HINTS = "";                 // camera raw files are read with the user's RAW preferences
 const CL_OUTPUT_SUFFIX = "_lighten";
 const CL_MAP_SUFFIX = "_rejected";
@@ -193,7 +193,7 @@ class ClFrameCache
 function clDetectionOptions( frame, p, width, height )
 {
    const radius = clRadiusForSize( p.defectSize );
-   return { radius: radius, sigma: clRobustSigma( frame.detection, width, height, clNoiseLag( radius ) ), kSigma: p.kSigma,
+   return { radius: radius, noise: clNoiseMapOf( frame.planes, width, height, clNoiseLag( radius ) ), kSigma: p.kSigma,
             sharpness: p.sharpness, maxArea: clMaxArea( radius, p.maxArea ), drift: p.drift, channels: frame.planes };
 }
 
@@ -235,7 +235,9 @@ function clStackFrames( p, width, height, channels, hotMask, read )
       const frame = cache.get( k );
       const neighbours = neighbourIndices.map( j => cache.get( j ).detection );
       const d = clFindDefects( frame.detection, width, height, clDetectionOptions( frame, p, width, height ), neighbours, hotMask );
-      clAccumulate( stack, frame.planes, clUnion( clDilate( d.mask, width, height, 1 ), hotMask ) );
+      const defects = clDilate( d.mask, width, height, clMaskGrowth( clRadiusForSize( p.defectSize ) ) );
+      clAccumulate( stack, frame.planes, clUnion( defects, hotMask ) );
+      clRepairInto( stack, frame.planes, defects, hotMask );
       cosmicRegions += d.defects;
       keptLarge += d.keptLarge;
       keptNeighbour += d.keptNeighbour;
@@ -276,7 +278,8 @@ function clRun( p )
          format( "%s: %d cosmic ray(s) removed, %d pixel(s) filled", CL_TITLE, stacked.cosmicRegions, done.filled )
       ].concat( dark ? [ format( "%s: dark subtracted (%s), pedestal %d DN, %s", CL_TITLE,
                                  dark.master.integrated ? format( "%d dark frames integrated", dark.master.frames ) : "master dark",
-                                 Math.round( dark.reader.pedestal * 65535 ), dark.reader.pattern ? "demosaiced (VNG, " + dark.reader.pattern + ")" : "monochrome" ) ] : [] );
+                                 Math.round( dark.reader.pedestal * 65535 ), dark.reader.pattern ? "demosaiced (VNG, " + dark.reader.pattern + ")" : "monochrome" ),
+                         format( "%s: %d isolated hot photosite(s) corrected after the dark (%d sigma)", CL_TITLE, dark.reader.cosmeticPixels, CL_COSMETIC_SIGMAS ) ] : [] );
       clWriteImage( output, done.planes, width, height, first.keywords, history );
       console.writeln( "Written: " + output );
       const mapOutput = p.saveMap ? clMapPath( output ) : "";
@@ -293,6 +296,7 @@ function clRun( p )
          filled: done.filled, output: output, map: mapOutput,
          darkFrames: dark ? dark.master.frames : 0, pedestalDN: dark ? Math.round( dark.reader.pedestal * 65535 ) : 0,
          bayerPattern: dark ? dark.reader.pattern : "", masterDark: dark ? dark.savedPath : "",
+         cosmeticPixels: dark ? dark.reader.cosmeticPixels : 0,
          seconds: ( Date.now() - start ) / 1000
       };
    }
@@ -328,7 +332,7 @@ function clReportHtml( s )
    html += format( clMsg( "resultCosmic" ), s.cosmicRegions, s.keptLarge, s.keptNeighbour );
    html += ( s.hotPixels >= 0 ) ? format( clMsg( "resultHot" ), s.hotPixels, s.hotSamples ) : clMsg( "resultHotOff" );
    if ( s.darkFrames > 0 )
-      html += format( clMsg( "resultDark" ), s.darkFrames, s.pedestalDN );
+      html += format( clMsg( "resultDark" ), s.darkFrames, s.pedestalDN, s.cosmeticPixels );
    if ( s.masterDark )
       html += format( clMsg( "writtenMasterDark" ), s.masterDark );
    html += format( clMsg( "written" ), s.output );

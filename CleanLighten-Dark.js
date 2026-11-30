@@ -3,6 +3,10 @@
 // raw CFA data, the master dark is subtracted with a pedestal, and the result
 // is demosaiced (VNG) before the defects are searched.
 //
+// Hot photosites that the dark does not remove completely (a frame a little
+// warmer than the dark) are then corrected like WBPP's cosmetic correction
+// (clCosmeticCfa, CleanLighten-Calibration.js).
+//
 // Dark frames are integrated like WBPP's master dark (average, winsorized
 // sigma clipping 4/3, no normalization); a single dark file is used as the
 // master dark as it is (for example a WBPP master dark).
@@ -168,6 +172,15 @@ class ClDarkReader
       this.dark = masterDark;
       this.pedestal = -1;
       this.pattern = null;
+      this.cosmeticCounts = new Map();   // a frame may be read several times (hot pixel search, neighbours)
+   }
+
+   /** Photosites corrected by the cosmetic correction, over all frames read. */
+   get cosmeticPixels()
+   {
+      let n = 0;
+      this.cosmeticCounts.forEach( c => { n += c; } );
+      return n;
    }
 
    read( filePath )
@@ -185,8 +198,12 @@ class ClDarkReader
       }
       else if ( raw.pattern !== this.pattern )
          throw new Error( "All frames must have the same Bayer pattern: " + filePath );
-      const calibrated = clSubtractDark( raw.plane, this.dark.plane, this.pedestal );
-      const planes = this.pattern ? clDebayer( calibrated, raw.width, raw.height, this.pattern ) : [ calibrated ];
+      const subtracted = clSubtractDark( raw.plane, this.dark.plane, this.pedestal );
+      if ( !this.pattern )
+         return { width: raw.width, height: raw.height, planes: [ subtracted ], keywords: raw.keywords };
+      const cosmetic = clCosmeticCfa( subtracted, raw.width, raw.height );
+      this.cosmeticCounts.set( filePath, cosmetic.corrected );
+      const planes = clDebayer( cosmetic.plane, raw.width, raw.height, this.pattern );
       return { width: raw.width, height: raw.height, planes: planes, keywords: raw.keywords };
    }
 }

@@ -27,6 +27,7 @@ CoreApplication.ensureMinimumVersion( 1, 9, 6 );
 #include <pjsr/utility/ScriptErrors.js>
 
 #include "CleanLighten-Core.js"
+#include "CleanLighten-Calibration.js"
 #include "CleanLighten-Strings.js"
 #include "CleanLighten-Engine.js"
 #include "CleanLighten-Dark.js"

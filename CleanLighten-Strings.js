@@ -72,7 +72,7 @@ const CL_STRINGS = {
       resultCosmic: "<p>Cosmic rays removed: %d. Kept as real objects: %d large (trails), %d also in a neighbouring frame (stars).</p>",
       resultHot: "<p>Hot pixels: %d (from %d sampled frames).</p>",
       resultHotOff: "<p>Hot pixel detection: off.</p>",
-      resultDark: "<p>Dark subtracted: %d dark frame(s), pedestal %d DN.</p>",
+      resultDark: "<p>Dark subtracted: %d dark frame(s), pedestal %d DN. Hot pixels left over by the dark: %d photosite(s) corrected.</p>",
       writtenMasterDark: "<p>Master dark: %s</p>",
       written: "<p>Written: %s</p>",
       writtenMap: "<p>Rejection map: %s</p>"
@@ -139,7 +139,7 @@ const CL_STRINGS = {
       resultCosmic: "<p>除去した宇宙線：%d個。本物として残したもの：大きいもの（光跡）%d個、前後のフレームにもあるもの（星）%d個。</p>",
       resultHot: "<p>ホットピクセル：%d個（%dフレームから検出）。</p>",
       resultHotOff: "<p>ホットピクセル検出：オフ。</p>",
-      resultDark: "<p>ダークを引きました：ダーク%d枚、ペデスタル %d DN。</p>",
+      resultDark: "<p>ダークを引きました：ダーク%d枚、ペデスタル %d DN。ダークで取り切れなかったホットピクセル：%d画素を補正。</p>",
       writtenMasterDark: "<p>マスターダーク：%s</p>",
       written: "<p>書き出しました：%s</p>",
       writtenMap: "<p>除外マップ：%s</p>"

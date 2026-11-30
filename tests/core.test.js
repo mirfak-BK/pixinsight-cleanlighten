@@ -71,8 +71,14 @@ function scene( seed )
 
 function options( frame, radius )
 {
-   return { radius: radius, sigma: core.clRobustSigma( frame, W, H, core.clNoiseLag( radius ) ), kSigma: 5, sharpness: 3,
+   return { radius: radius, noise: core.clNoiseMap( frame, W, H, core.clNoiseLag( radius ) ), kSigma: 5, sharpness: 3,
             maxArea: core.clMaxArea( radius, 0 ), drift: 3 };
+}
+
+/** Options for a colour frame: noise measured on its channels, as the engine does. */
+function colourOptions( channels, radius )
+{
+   return Object.assign( options( core.clDetectionPlane( channels ), radius ), { noise: core.clNoiseMapOf( channels, W, H, core.clNoiseLag( radius ) ), channels: channels } );
 }
 
 /** The whole pipeline of the engine on in-memory mono frames. */
@@ -92,7 +98,7 @@ function cleanLighten( frames, radius, hot )
       const neighbours = [ frames[ k - 1 ], frames[ k + 1 ] ].filter( n => n );
       const d = core.clFindDefects( f, W, H, options( f, radius ), neighbours, hotMask );
       stats.push( d );
-      core.clAccumulate( stack, [ f ], core.clUnion( core.clDilate( d.mask, W, H, 1 ), hotMask ) );
+      core.clAccumulate( stack, [ f ], core.clUnion( core.clDilate( d.mask, W, H, core.clMaskGrowth( radius ) ), hotMask ) );
    } );
    return { result: core.clFinishStack( stack, radius ), stats: stats };
 }
@@ -121,23 +127,38 @@ test( "clRadiusForSize and clMaxArea map sizes and defaults; bad sizes throw", (
    assert.equal( core.clMaxArea( 1, 12 ), 12 );
 } );
 
-test( "clRobustSigma measures white noise and ignores a smooth gradient", () =>
+test( "clNoiseMap measures white noise and ignores a smooth gradient", () =>
 {
    const r = rng( 3 ), img = new Float32Array( 400 * 300 );
    for ( let y = 0; y < 300; ++y )
       for ( let x = 0; x < 400; ++x )
          img[ y * 400 + x ] = 0.1 + 0.3 * x / 400 + 0.01 * r.gauss();
-   assert.ok( Math.abs( core.clRobustSigma( img, 400, 300, 1 ) - 0.01 ) < 0.0008 );
-   assert.ok( Math.abs( core.clRobustSigma( img, 400, 300, 2 ) - 0.01 ) < 0.0008 );
+   [ 1, 2 ].forEach( lag =>
+   {
+      const map = core.clNoiseMap( img, 400, 300, lag );
+      [ [ 10, 10 ], [ 390, 290 ], [ 200, 150 ] ].forEach( ( [ x, y ] ) =>
+         assert.ok( Math.abs( core.clNoiseAt( map, x, y ) - 0.01 ) < 0.0012, "lag " + lag + " at " + x + "," + y + ": " + core.clNoiseAt( map, x, y ) ) );
+   } );
 } );
 
-test( "clRobustSigma never goes below half the 8-bit quantization step", () =>
+test( "clNoiseMap: sharp bright edges in one part of the frame do not raise the noise elsewhere", () =>
+{
+   // twilight frame: bright sky between dark tree trunks on the left, plain dark forest on the right
+   const w = 1024, h = 512, r = rng( 11 ), img = new Float32Array( w * h );
+   for ( let y = 0; y < h; ++y )
+      for ( let x = 0; x < w; ++x )
+         img[ y * w + x ] = 0.002 + ( ( x < 300 && ( x >> 3 ) % 2 === 0 ) ? 0.6 : 0 ) + 0.0006 * r.gauss();
+   const map = core.clNoiseAt( core.clNoiseMap( img, w, h, 3 ), 900, 300 );
+   assert.ok( Math.abs( map - 0.0006 ) < 0.0002, "noise in the plain part: " + map );
+} );
+
+test( "clNoiseMap never goes below half the 8-bit quantization step", () =>
 {
    const img = new Float32Array( 200 * 100 );   // black sky with a few 1-DN pixels
    for ( let i = 0; i < img.length; i += 37 )
       img[ i ] = 1 / 255;
-   assert.ok( Math.abs( core.clRobustSigma( img, 200, 100, 1 ) - 0.5 / 255 ) < 1e-9 );
-   assert.ok( core.clRobustSigma( new Float32Array( 100 ), 10, 10, 1 ) > 0 );
+   assert.ok( Math.abs( core.clNoiseAt( core.clNoiseMap( img, 200, 100, 1 ), 50, 50 ) - 0.5 / 255 ) < 1e-9 );
+   assert.ok( core.clNoiseAt( core.clNoiseMap( new Float32Array( 100 ), 10, 10, 1 ), 5, 5 ) > 0 );
 } );
 
 test( "clDetectionPlane is the plane itself for mono and the channel maximum for RGB", () =>
@@ -198,7 +219,7 @@ test( "a thin single-colour streak is removed, a thin yellow dash (firefly in fl
    {
       const frames = colourDash( colour, 11 );
       const planes = frames.map( core.clDetectionPlane );
-      const o = Object.assign( options( planes[ 1 ], 0 ), { channels: frames[ 1 ] } );
+      const o = colourOptions( frames[ 1 ], 0 );
       const d = core.clFindDefects( planes[ 1 ], W, H, o, [ planes[ 0 ], planes[ 2 ] ], null );
       assert.equal( at( d.mask, 52, 52 ), expected, "colour " + colour );
    } );
@@ -209,7 +230,7 @@ test( "a single hot photosite is removed whatever its colour after demosaicing",
    const frames = colourDash( [ 0, 0, 0 ], 12 );
    [ 0, 1, 2 ].forEach( c => { frames[ 1 ][ c ][ 70 * W + 70 ] += 0.5; } );   // white point
    const planes = frames.map( core.clDetectionPlane );
-   const o = Object.assign( options( planes[ 1 ], 0 ), { channels: frames[ 1 ] } );
+   const o = colourOptions( frames[ 1 ], 0 );
    assert.equal( at( core.clFindDefects( planes[ 1 ], W, H, o, [ planes[ 0 ], planes[ 2 ] ], null ).mask, 70, 70 ), 1 );
 } );
 
@@ -233,7 +254,7 @@ function pointRemoved( centre, ring, seed )
 {
    const frames = colourPoint( centre, ring, seed );
    const planes = frames.map( core.clDetectionPlane );
-   const o = Object.assign( options( planes[ 1 ], 1 ), { channels: frames[ 1 ] } );
+   const o = colourOptions( frames[ 1 ], 1 );
    return at( core.clFindDefects( planes[ 1 ], W, H, o, [ planes[ 0 ], planes[ 2 ] ], null ).mask, 80, 60 );
 }
 
@@ -261,7 +282,7 @@ test( "a thin greenish-yellow dash (firefly in flight, weak red) is kept", () =>
    {
       const frames = colourDash( [ 0.2, 0.4, 0.08 ], seed );
       const planes = frames.map( core.clDetectionPlane );
-      const o = Object.assign( options( planes[ 1 ], 0 ), { channels: frames[ 1 ] } );
+      const o = colourOptions( frames[ 1 ], 0 );
       assert.equal( at( core.clFindDefects( planes[ 1 ], W, H, o, [ planes[ 0 ], planes[ 2 ] ], null ).mask, 52, 52 ), 0 );
    } );
 } );
@@ -284,6 +305,8 @@ test( "clIsDefectColour: even leak, one colour or a cool point is a defect; warm
    assert.equal( core.clIsDefectColour( [ 0.68, 0.94, 1 ], true ), true );   // blue-white point
    assert.equal( core.clIsDefectColour( [ 0.45, 1, 0.2 ], false ), false );  // greenish dash
    assert.equal( core.clIsDefectColour( [ 0.1, 1, 0.02 ], false ), true );   // one-colour streak
+   assert.equal( core.clIsDefectColour( [ 0.45, 1, 0.74 ], false ), true );  // cyan dash (green and blue): no firefly
+   assert.equal( core.clIsDefectColour( [ 0.47, 0.6, 1 ], false ), true );   // bluish dash
    assert.equal( core.clIsDefectColour( [ 0, 0, 0 ], true ), true );
 } );
 
@@ -427,4 +450,157 @@ test( "a single frame (no neighbours) still has its sharp defects removed", () =
       const y = Math.round( TRAIL.from[ 1 ] + t * ( TRAIL.to[ 1 ] - TRAIL.from[ 1 ] ) );
       assert.equal( at( d.mask, x, y ), 0, "trail at " + x + "," + y );
    }
+} );
+
+test( "a bright demosaiced cosmic ray with a wide faint halo is removed, not kept as a large object", () =>
+{
+   const r = rng( 21 ), frames = [ 0, 1, 2 ].map( () => Float32Array.from( { length: W * H }, () => BG + NOISE * r.gauss() ) );
+   addGauss( frames[ 1 ], 80, 60, 0.8, 0.7 );     // the hit: a point at half maximum ...
+   addGauss( frames[ 1 ], 80, 60, 0.03, 2.5 );    // ... with a halo above 2.5 sigma over more than 20 pixels
+   const { result, stats } = cleanLighten( frames, 1, false );
+   assert.equal( stats[ 1 ].defects, 1 );
+   assert.equal( stats[ 1 ].keptLarge, 0 );
+   for ( let dy = -3; dy <= 3; ++dy )
+      for ( let dx = -3; dx <= 3; ++dx )
+         assert.ok( at( result.planes[ 0 ], 80 + dx, 60 + dy ) < CLEAN_LIMIT, "halo at " + dx + "," + dy + ": " + at( result.planes[ 0 ], 80 + dx, 60 + dy ) );
+} );
+
+test( "clMaskGrowth reaches the demosaicing halo: 1 px for raw/mono, radius + 1 otherwise", () =>
+{
+   assert.deepEqual( [ 0, 1, 2 ].map( core.clMaskGrowth ), [ 1, 2, 3 ] );
+} );
+
+test( "a bright two-pixel hit with a fainter pixel beside it and a faint halo is removed", () =>
+{
+   const r = rng( 23 ), frames = [ 0, 1, 2 ].map( () => Float32Array.from( { length: W * H }, () => BG + NOISE * r.gauss() ) );
+   frames[ 1 ][ 60 * W + 80 ] += 0.9;           // a short track over two pixels ...
+   frames[ 1 ][ 61 * W + 80 ] += 0.9;
+   frames[ 1 ][ 59 * W + 79 ] += 0.12;          // ... a fainter pixel above it, met first by the scan ...
+   addGauss( frames[ 1 ], 80, 60, 0.03, 2.5 );  // ... and the faint demosaicing halo
+   const { result, stats } = cleanLighten( frames, 1, false );
+   assert.equal( stats[ 1 ].defects, 1 );
+   assert.equal( stats[ 1 ].keptLarge, 0 );
+   assert.ok( at( result.planes[ 0 ], 80, 60 ) < CLEAN_LIMIT && at( result.planes[ 0 ], 79, 59 ) < CLEAN_LIMIT );
+} );
+
+test( "clIsLocalMax: no 8-neighbour is brighter", () =>
+{
+   const img = Float32Array.from( [ 0, 0, 0, 0, 2, 1, 0, 1, 1 ] );
+   assert.equal( core.clIsLocalMax( img, 3, 3, 1, 1 ), true );
+   assert.equal( core.clIsLocalMax( img, 3, 3, 2, 1 ), false );
+} );
+
+/** Three RGB frames with a sharp round blob (about 2 x 2 px at half maximum) in the middle frame. */
+function blobRemoved( colour, seed, clip, withoutNeighbours )
+{
+   const r = rng( seed );
+   const frames = [ 0, 1, 2 ].map( () => [ 0, 1, 2 ].map( () => Float32Array.from( { length: W * H }, () => BG + NOISE * r.gauss() ) ) );
+   frames[ 1 ].forEach( ( plane, c ) =>
+   {
+      addGauss( plane, 60.5, 60.5, colour[ c ], 0.8 );
+      if ( clip )
+         plane.forEach( ( v, i ) => { plane[ i ] = Math.min( v, clip ); } );
+   } );
+   const planes = frames.map( core.clDetectionPlane );
+   const o = colourOptions( frames[ 1 ], 1 );
+   const mask = core.clFindDefects( planes[ 1 ], W, H, o, withoutNeighbours ? [] : [ planes[ 0 ], planes[ 2 ] ], null ).mask;
+   return at( mask, 60, 60 ) | at( mask, 61, 61 );
+}
+
+test( "a small round blob in a defect colour is removed (a hit over two photosites), a warm one is kept", () =>
+{
+   assert.equal( blobRemoved( [ 0.5, 0.5, 0.55 ], 31 ), 1, "white-blue" );
+   assert.equal( blobRemoved( [ 0.6, 0.12, 0.07 ], 32 ), 1, "red" );
+   assert.equal( blobRemoved( [ 0.3, 0.5, 0.15 ], 33 ), 0, "yellow-green firefly dot" );
+} );
+
+test( "a saturated round blob is kept whatever its colour (clipping makes any light white)", () =>
+{
+   assert.equal( blobRemoved( [ 0.9, 0.9, 0.9 ], 34, 0.4 ), 0 );
+} );
+
+/** Three RGB frames with a thin diagonal track of 15 px in the middle frame (segments of 5 px). */
+function trackRemoved( segmentColours, seed )
+{
+   const r = rng( seed );
+   const frames = [ 0, 1, 2 ].map( () => [ 0, 1, 2 ].map( () => Float32Array.from( { length: W * H }, () => BG + NOISE * r.gauss() ) ) );
+   for ( let k = 0; k < 15; ++k )
+   {
+      const colour = segmentColours[ Math.floor( k / 5 ) % segmentColours.length ];
+      [ 0, 1, 2 ].forEach( c => addGauss( frames[ 1 ][ c ], 60 + k * 0.4, 40 + k, colour[ c ], 0.6 ) );
+   }
+   const planes = frames.map( core.clDetectionPlane );
+   const o = colourOptions( frames[ 1 ], 1 );
+   const d = core.clFindDefects( planes[ 1 ], W, H, o, [ planes[ 0 ], planes[ 2 ] ], null );
+   return d.mask.reduce( ( n, m ) => n + m, 0 ) > 0 ? 1 : 0;
+}
+
+test( "a cosmic-ray track longer than the maximum area is removed when the whole track is white or changes colour", () =>
+{
+   assert.equal( trackRemoved( [ [ 0.3, 0.05, 0.03 ], [ 0.05, 0.3, 0.05 ], [ 0.03, 0.05, 0.3 ] ], 41 ), 1, "red, green, blue segments" );
+   assert.equal( trackRemoved( [ [ 0.25, 0.25, 0.26 ] ], 42 ), 1, "white" );
+} );
+
+test( "a short firefly trail (thin, yellow-green, longer than the maximum area) is kept", () =>
+{
+   assert.equal( trackRemoved( [ [ 0.15, 0.3, 0.06 ] ], 43 ), 0 );
+} );
+
+test( "the hot pixel search (no neighbouring frames) keeps white round blobs: stars and lamps are in every frame too", () =>
+{
+   assert.equal( blobRemoved( [ 0.5, 0.5, 0.55 ], 35, 0, true ), 0 );
+} );
+
+test( "a dim green round dot (a faint firefly) is kept: only blue or red round blobs are judged defects", () =>
+{
+   assert.equal( blobRemoved( [ 0.06, 0.3, 0.04 ], 36 ), 0, "dim green dot" );
+   assert.equal( blobRemoved( [ 0.12, 0.3, 0.12 ], 37 ), 0, "green with an even leak" );
+} );
+
+/** A frame with a large, flat, bright out-of-focus firefly (shot noise) that is in this frame only. */
+function bokehFrames( seed )
+{
+   const r = rng( seed );
+   const frames = [ 0, 1, 2 ].map( () => [ 0, 1, 2 ].map( () => Float32Array.from( { length: W * H }, () => BG + NOISE * r.gauss() ) ) );
+   const level = [ 0.25, 0.3, 0.06 ];
+   for ( let y = 30; y < 90; ++y )
+      for ( let x = 40; x < 120; ++x )
+         if ( ( ( x - 80 ) / 40 ) ** 2 + ( ( y - 60 ) / 30 ) ** 2 < 1 )
+            [ 0, 1, 2 ].forEach( c => { frames[ 1 ][ c ][ y * W + x ] += level[ c ] + 4 * NOISE * r.gauss(); } );
+   return frames;
+}
+
+test( "shot noise inside a bright one-frame blob is not taken for defects", () =>
+{
+   // a frame of many noise tiles with the blob in one of them, as in a real 24 MP frame
+   const w = 768, h = 512, r = rng( 51 );
+   const frames = [ 0, 1, 2 ].map( () => [ 0, 1, 2 ].map( () => Float32Array.from( { length: w * h }, () => BG + NOISE * r.gauss() ) ) );
+   const level = [ 0.25, 0.3, 0.06 ];
+   for ( let y = 100; y < 160; ++y )
+      for ( let x = 340; x < 420; ++x )
+         if ( ( ( x - 380 ) / 40 ) ** 2 + ( ( y - 130 ) / 30 ) ** 2 < 1 )
+            [ 0, 1, 2 ].forEach( c => { frames[ 1 ][ c ][ y * w + x ] += level[ c ] + 4 * NOISE * r.gauss(); } );
+   const planes = frames.map( core.clDetectionPlane );
+   const o = { radius: 1, noise: core.clNoiseMapOf( frames[ 1 ], w, h, core.clNoiseLag( 1 ) ), kSigma: 5, sharpness: 3,
+               maxArea: core.clMaxArea( 1, 0 ), drift: 3, channels: frames[ 1 ] };
+   const d = core.clFindDefects( planes[ 1 ], w, h, o, [ planes[ 0 ], planes[ 2 ] ], null );
+   assert.equal( d.defects, 0 );
+} );
+
+test( "a cosmic ray on a one-frame firefly is repaired from that frame, leaving no hole in the composite", () =>
+{
+   const frames = bokehFrames( 52 );
+   [ 0, 1, 2 ].forEach( c => { frames[ 1 ][ c ][ 60 * W + 80 ] += 1.5; } );   // a white hit in the middle of the blob
+   const stack = core.clCreateStack( W, H, 3 );
+   frames.forEach( ( f, k ) =>
+   {
+      const planes = frames.map( core.clDetectionPlane );
+      const o = colourOptions( f, 1 );
+      const neighbours = [ planes[ k - 1 ], planes[ k + 1 ] ].filter( p => p );
+      const mask = core.clDilate( core.clFindDefects( planes[ k ], W, H, o, neighbours, null ).mask, W, H, core.clMaskGrowth( 1 ) );
+      core.clAccumulate( stack, f, mask );
+      core.clRepairInto( stack, f, mask, null );
+   } );
+   const out = core.clFinishStack( stack, 1 ).planes;
+   assert.ok( Math.abs( at( out[ 1 ], 80, 60 ) - ( BG + 0.3 ) ) < 0.05, "middle of the blob: " + at( out[ 1 ], 80, 60 ) );
 } );

@@ -23,24 +23,38 @@
 // ----------------------------------------------------------------------------
 
 const CL_MAD_TO_SIGMA = 1.4826;
-const CL_SIGMA_ROW_STRIDE = 4;          // robust noise estimate on every 4th row
-const CL_MAX_SIGMA_SAMPLES = 250000;
+const CL_SIGMA_ROW_STRIDE = 4;          // robust noise estimate on every 4th row ...
+const CL_NOISE_SAMPLES = 2000000;       // ... and on as many columns as give about 2 million samples
+const CL_NOISE_TILE = 256;              // the noise is measured per tile of 256 x 256 pixels
+const CL_MIN_TILE_SAMPLES = 50;         // fewer samples (a thin edge tile): the median noise of the tiles
+const CL_MIN_TAIL_SAMPLES = 1000;       // a tile with fewer samples is not used for the tail factor
+const CL_EDGE_TILE_RATIO = 1.5;         // a tile whose tail is 1.5x the typical one holds scene edges
+const CL_TYPICAL_TILE_QUANTILE = 0.25;  // the typical tile: the lower quartile of the tail ratios
+const CL_DEEP_TAIL_QUANTILE = 0.99999;  // with enough samples the tail factor comes from the 1-in-100,000 tail ...
+const CL_DEEP_TAIL_NORMAL_Z = 4.4172;   // ... where a Gaussian is at 4.42 sigma
+const CL_MIN_DEEP_SAMPLES = 200000;
+const CL_MAX_TAIL_FACTOR = 4;           // about 2.7 for a camera; more is objects (stars, hits) in the tail, not noise
+const CL_MIN_CONTRAST = 0.3;            // on a bright surface a defect stands out by 30% of the surface's brightness
 const CL_MIN_SIGMA = 1e-6;
 const CL_LOW_SIGMAS = 2.5;              // extent of a defect: pixels above background + 2.5 sigma
 const CL_PEAK_FRACTION = 0.3;           // a neighbouring-frame object must reach 30% of the peak
+const CL_GROW_FRACTION = 0.1;           // ... and to 10% of the peak: the faint demosaicing halo of a bright hit is not its extent
 const CL_FILL_MAX_DISTANCE = 16;
+const CL_REPAIR_SAMPLES = 8;            // a repaired pixel is the median of at least 8 unmasked pixels
 const CL_MAX_COUNT = 65535;
 const CL_DEFECT_SIZES = [ 1, 3, 5 ];    // pixels across: raw/mono, demosaiced, strongly blurred
 const CL_DEFAULT_MAX_AREA = [ 8, 20, 40 ];
 const CL_MAX_HALF_WIDTH = [ 1.0, 1.5, 2.5 ];   // at half the peak a defect is a point or a thin line
                                                // (area <= width x length); a firefly dot is round
 const CL_MAX_POINT_AREA = [ 1, 2, 4 ];         // a point at half maximum (where single-photosite hits live)
+const CL_MAX_ROUND_DEFECT_AREA = [ 0, 6, 12 ];  // a round blob up to this area at half maximum is judged by its colour
+const CL_TRACK_AREA_FACTOR = 3;                 // a thin line up to 3x the maximum area is judged by the colour of the whole line
 // Colour of a small object, from the channel excesses summed over the (2r+1)^2 box around its peak
 // (demosaicing whitens the centre of a single-photosite hit; its colour is in the pixels around it):
 const CL_MIN_COLOUR_SPREAD = 0.12;             // the two weaker channels nearly equal: a photosite leaking evenly, or white
 const CL_MAX_POINT_COLOUR_RATIO = 0.55;        // a point is a defect when one colour dominates (2nd / 1st below this) ...
 const CL_MAX_LINE_COLOUR_RATIO = 0.3;          // ... a longer thin line only when it is nearly one colour
-const CL_BLUE = 2;                             // a point is kept only in warm light colours: blue the weakest channel
+const CL_BLUE = 2;                             // points and lines are kept only in warm light colours: blue the weakest channel
 const CL_TAIL_QUANTILE = 0.999;         // noise is also measured from the tail of the differences ...
 const CL_TAIL_NORMAL_Z = 3.2905;        // ... where a Gaussian is at 3.29 sigma
 const CL_DEFAULTS = {
@@ -105,39 +119,133 @@ function clRingMedian( plane, w, h, x, y, ring, scratch )
    return s[ n >> 1 ];
 }
 
-/**
- * Robust per-pixel noise (sigma) from differences between pixels `lag` apart
- * (a lag > 1 skips the correlation added by demosaicing). The larger of the
- * median-based and the tail-based estimate is used: dark night frames are
- * clipped at the black level and their noise has a much heavier tail than a
- * Gaussian, so a median-based sigma alone makes thousands of noise spikes per
- * frame look like 5-sigma defects. For Gaussian noise both agree. It is never
- * below half the quantization step, so that 8-bit images are not over-detected.
- */
-function clRobustSigma( plane, w, h, lag )
+/** The q quantile (0..1) of a non-empty numeric array (a sorted copy; the input is unchanged). */
+function clQuantile( values, q )
 {
-   const rows = Math.max( 1, Math.floor( h / CL_SIGMA_ROW_STRIDE ) );
-   const perRow = Math.max( 1, Math.floor( ( w - lag ) / 2 ) );
-   const step = Math.max( 1, Math.ceil( rows * perRow / CL_MAX_SIGMA_SAMPLES ) );
-   const diffs = [];
+   const sorted = Float64Array.from( values ).sort();
+   return sorted[ Math.min( sorted.length - 1, Math.floor( q * sorted.length ) ) ];
+}
+
+/** Upper median of a non-empty numeric array. */
+function clMedian( values )
+{
+   return clQuantile( values, 0.5 );
+}
+
+/**
+ * Per-tile noise (sigma) from differences between pixels `lag` apart (a lag > 1
+ * skips the correlation added by demosaicing).
+ *
+ * Each tile has its own median-based sigma, so bright parts of the frame
+ * (twilight sky, more shot noise) get their own level, and the sharp edges of
+ * a scene (tree trunks against the sky) do not raise the noise of the rest.
+ * The noise of a camera has a much heavier tail than a Gaussian (residual warm
+ * pixels, random telegraph noise, demosaicing; dark frames are also clipped at
+ * the black level), so a median-based sigma alone makes thousands of noise
+ * spikes per frame look like 5-sigma defects: every tile is scaled by the
+ * frame's tail factor, measured on the tiles without scene edges as the
+ * 1-in-100,000 tail (99.9% for small images) over the median, which is 1 for
+ * Gaussian noise. The noise is never below half the quantization step, so that
+ * 8-bit images are not over-detected.
+ * The median level of each tile is kept too.
+ * @returns {{tile: number, cols: number, rows: number, sigma: Float64Array, level: Float64Array}}
+ */
+function clNoiseMap( plane, w, h, lag, samples )
+{
+   const cols = Math.max( 1, Math.ceil( w / CL_NOISE_TILE ) ), rows = Math.max( 1, Math.ceil( h / CL_NOISE_TILE ) );
+   const tiles = Array.from( { length: cols * rows }, () => [] );
+   const levels = Array.from( { length: cols * rows }, () => [] );
+   const columnStride = Math.max( 1, Math.floor( w * h / ( CL_SIGMA_ROW_STRIDE * ( samples || CL_NOISE_SAMPLES ) ) ) );
    let quantum = Infinity;
    for ( let y = 0; y < h; y += CL_SIGMA_ROW_STRIDE )
-      for ( let x = 0; x + lag < w; x += 2 * step )
+      for ( let x = 0; x + lag < w; x += columnStride )
       {
          const a = plane[ y * w + x ], b = plane[ y * w + x + lag ];
          if ( !isFinite( a ) || !isFinite( b ) )
             continue;
-         const d = Math.abs( a - b );
-         diffs.push( d );
+         const d = Math.abs( a - b ), t = Math.floor( y / CL_NOISE_TILE ) * cols + Math.floor( x / CL_NOISE_TILE );
+         tiles[ t ].push( d );
+         levels[ t ].push( a );
          if ( d > 0 && d < quantum )
             quantum = d;
       }
-   if ( diffs.length === 0 )
-      return CL_MIN_SIGMA;
+   const stats = tiles.map( diffs => ( diffs.length < CL_MIN_TILE_SAMPLES ) ? null : clTileNoise( diffs ) );
+   const measured = stats.filter( t => t !== null );
+   const tailFactor = clTailFactor( measured );
+   const floor = Math.max( isFinite( quantum ) ? quantum / 2 : 0, CL_MIN_SIGMA );
+   const typical = ( measured.length > 0 ) ? clMedian( measured.map( t => t.sigma ) ) : 0;
+   const sigma = Float64Array.from( stats, t => Math.max( tailFactor * ( ( t !== null && t.sigma > 0 ) ? t.sigma : typical ), floor ) );
+   const level = Float64Array.from( levels, l => ( l.length > 0 ) ? clMedian( l ) : 0 );
+   return { tile: CL_NOISE_TILE, cols: cols, rows: rows, sigma: sigma, level: level };
+}
+
+/** Median-based sigma and 99.9% tail of the pixel differences of one tile. */
+function clTileNoise( diffs )
+{
    const sorted = Float64Array.from( diffs ).sort();
    const sigma = CL_MAD_TO_SIGMA * sorted[ sorted.length >> 1 ] / Math.SQRT2;
-   const tail = sorted[ Math.min( sorted.length - 1, Math.floor( CL_TAIL_QUANTILE * sorted.length ) ) ] / ( CL_TAIL_NORMAL_Z * Math.SQRT2 );
-   return Math.max( sigma, tail, isFinite( quantum ) ? quantum / 2 : 0, CL_MIN_SIGMA );
+   const tail = ( sorted.length >= CL_MIN_TAIL_SAMPLES )
+      ? sorted[ Math.floor( CL_TAIL_QUANTILE * sorted.length ) ] / ( CL_TAIL_NORMAL_Z * Math.SQRT2 ) : NaN;
+   return { sigma: sigma, tail: tail, sorted: sorted };
+}
+
+/**
+ * Tail sigma / median sigma of the pooled differences of the tiles without
+ * scene edges (tail ratio at most 1.5x that of the lower-quartile tile, so
+ * that up to 3/4 of the frame may be structure), from 1 to CL_MAX_TAIL_FACTOR.
+ */
+function clTailFactor( tiles )
+{
+   const usable = tiles.filter( t => t.sigma > 0 && isFinite( t.tail ) );
+   if ( usable.length === 0 )
+      return 1;
+   const typicalRatio = clQuantile( usable.map( t => t.tail / t.sigma ), CL_TYPICAL_TILE_QUANTILE );
+   const clean = usable.filter( t => t.tail / t.sigma <= CL_EDGE_TILE_RATIO * typicalRatio );
+   const pooled = new Float64Array( clean.reduce( ( n, t ) => n + t.sorted.length, 0 ) );
+   let k = 0;
+   clean.forEach( t => { pooled.set( t.sorted, k ); k += t.sorted.length; } );
+   pooled.sort();
+   const sigma = CL_MAD_TO_SIGMA * pooled[ pooled.length >> 1 ] / Math.SQRT2;
+   const deep = pooled.length >= CL_MIN_DEEP_SAMPLES;
+   const q = deep ? CL_DEEP_TAIL_QUANTILE : CL_TAIL_QUANTILE, z = deep ? CL_DEEP_TAIL_NORMAL_Z : CL_TAIL_NORMAL_Z;
+   const tail = pooled[ Math.min( pooled.length - 1, Math.floor( q * pooled.length ) ) ] / ( z * Math.SQRT2 );
+   return ( sigma > 0 ) ? Math.min( CL_MAX_TAIL_FACTOR, Math.max( 1, tail / sigma ) ) : 1;
+}
+
+/**
+ * Noise map for detection on the maximum of the channels: the tile-wise
+ * largest noise of the channels. The maximum of 3 channels varies less than
+ * one channel, but its upper tail is that of a single channel, so noise
+ * measured on the maximum would make thousands of noise peaks look like defects.
+ */
+function clNoiseMapOf( planes, w, h, lag )
+{
+   const maps = planes.map( p => clNoiseMap( p, w, h, lag, CL_NOISE_SAMPLES / planes.length ) );
+   const largest = key => Float64Array.from( maps[ 0 ][ key ], ( v, t ) => Math.max( ...maps.map( m => m[ key ][ t ] ) ) );
+   return { tile: maps[ 0 ].tile, cols: maps[ 0 ].cols, rows: maps[ 0 ].rows, sigma: largest( "sigma" ), level: largest( "level" ) };
+}
+
+function clTileIndex( map, x, y )
+{
+   return Math.min( map.rows - 1, Math.floor( y / map.tile ) ) * map.cols + Math.min( map.cols - 1, Math.floor( x / map.tile ) );
+}
+
+/** The noise (sigma) of the tile holding (x, y). */
+function clNoiseAt( map, x, y )
+{
+   return map.sigma[ clTileIndex( map, x, y ) ];
+}
+
+/** The median level of the tile holding (x, y). */
+function clLevelAt( map, x, y )
+{
+   return map.level[ clTileIndex( map, x, y ) ];
+}
+
+/** How far the rejection of a defect reaches beyond its region: the demosaicing halo of a hit. */
+function clMaskGrowth( radius )
+{
+   return radius + 1;
 }
 
 /** The plane used for detection: the plane itself, or the per-pixel maximum of the channels. */
@@ -200,6 +308,24 @@ function clIsPeak( plane, w, h, x, y, ring, ringLinear, d, thr )
    return false;
 }
 
+/**
+ * True when no 8-neighbour of (x, y) is brighter: a region is always grown and
+ * judged from its brightest pixel (its shape, colour and extent are measured
+ * around it), never from a bright pixel on its flank found first by the scan.
+ */
+function clIsLocalMax( plane, w, h, x, y )
+{
+   const v = plane[ y * w + x ];
+   for ( let dy = -1; dy <= 1; ++dy )
+      for ( let dx = -1; dx <= 1; ++dx )
+      {
+         const qx = x + dx, qy = y + dy;
+         if ( qx >= 0 && qy >= 0 && qx < w && qy < h && plane[ qy * w + qx ] > v )
+            return false;
+      }
+   return true;
+}
+
 const CL_STATE_FREE = 0, CL_STATE_GROWING = 1, CL_STATE_KEPT = 2, CL_STATE_DEFECT = 3;
 const CL_NEIGHBOURS_8 = [ [ -1, -1 ], [ 0, -1 ], [ 1, -1 ], [ -1, 0 ], [ 1, 0 ], [ -1, 1 ], [ 0, 1 ], [ 1, 1 ] ];
 
@@ -211,7 +337,7 @@ function clGrowRegion( plane, w, h, i, background, low, maxArea, state, queue )
 {
    queue[ 0 ] = i;
    state[ i ] = CL_STATE_GROWING;
-   let head = 0, tail = 1, overflow = false, peak = plane[ i ];
+   let head = 0, tail = 1, overflow = false, touchesKept = false, peak = plane[ i ];
    let x0 = i % w, x1 = x0, y0 = ( i - x0 ) / w, y1 = y0;
    while ( head < tail && !overflow )
    {
@@ -228,6 +354,7 @@ function clGrowRegion( plane, w, h, i, background, low, maxArea, state, queue )
          if ( state[ q ] === CL_STATE_KEPT || tail >= maxArea )
          {
             overflow = true;   // part of a large or already kept object
+            touchesKept = state[ q ] === CL_STATE_KEPT;
             break;
          }
          state[ q ] = CL_STATE_GROWING;
@@ -239,7 +366,7 @@ function clGrowRegion( plane, w, h, i, background, low, maxArea, state, queue )
          if ( qy > y1 ) y1 = qy;
       }
    }
-   return { area: tail, overflow: overflow, peak: peak, x0: x0, y0: y0, x1: x1, y1: y1 };
+   return { area: tail, overflow: overflow, touchesKept: touchesKept, peak: peak, x0: x0, y0: y0, x1: x1, y1: y1 };
 }
 
 /**
@@ -288,8 +415,8 @@ function clColourExcess( channels, w, h, x, y, r, ring, scratch )
  * lights G strongly, R clearly and B least. A defect sits on one photosite, which
  * demosaicing leaks about evenly into the two other channels (as white light
  * would), so its two weaker channels are nearly equal, or one colour dominates.
- * Single-photosite hits are points, so a point is kept only in a clearly warm
- * colour (blue the weakest channel); blue and blue-white points are defects.
+ * Points and lines are kept only in warm colours (blue the weakest channel):
+ * blue, cyan and blue-white ones are defects; a point must also be clearly warm.
  */
 function clIsDefectColour( excess, isPoint )
 {
@@ -299,8 +426,8 @@ function clIsDefectColour( excess, isPoint )
       return true;
    if ( ( second - third ) / first < CL_MIN_COLOUR_SPREAD )
       return true;
-   if ( isPoint && excess.length > CL_BLUE && excess[ CL_BLUE ] > Math.min( ...excess ) )
-      return true;
+   if ( excess.length > CL_BLUE && excess[ CL_BLUE ] > Math.min( ...excess ) )
+      return true;   // fireflies are warm: blue is always their weakest colour
    return second / first < ( isPoint ? CL_MAX_POINT_COLOUR_RATIO : CL_MAX_LINE_COLOUR_RATIO );
 }
 
@@ -309,24 +436,83 @@ function clIsDefectColour( excess, isPoint )
  * At half maximum a cosmic ray or hot pixel is a point or a thin line (area <=
  * width x length); a firefly dot that is larger than a point is round. In
  * colour images the colour decides between a defect and an in-focus firefly
- * point or a firefly in flight (a short dash): see clIsDefectColour.
+ * point or a firefly in flight (a short dash): see clIsDefectColour. A small
+ * round blob (a bright hit over two or three photosites, demosaiced) is a
+ * defect only in a colour no firefly has (clIsUnlikeFirefly), unless it is saturated (clipping turns
+ * any bright light white), but only when `judgeRound` (neighbouring frames are
+ * there to keep stars and lamps, which are white and round too).
  */
-function clHasDefectShape( plane, w, h, x, y, queue, r, background, o, ring, scratch )
+function clHasDefectShape( plane, w, h, x, y, queue, r, background, o, ring, scratch, judgeRound )
 {
    const half = background + 0.5 * ( r.peak - background );
    const shape = clHalfMaxShape( plane, w, queue, r.area, half );
-   if ( shape.count > CL_MAX_HALF_WIDTH[ o.radius ] * shape.length )
+   const isRound = shape.count > CL_MAX_HALF_WIDTH[ o.radius ] * shape.length;
+   const hasColour = o.channels && o.channels.length > 1;
+   if ( isRound && ( !judgeRound || !hasColour || shape.count > CL_MAX_ROUND_DEFECT_AREA[ o.radius ] || clIsClipped( o.channels, w, queue, r.area ) ) )
       return false;
-   if ( !o.channels || o.channels.length < 2 )
+   if ( !hasColour )
       return true;
    const excess = clColourExcess( o.channels, w, h, x, y, o.radius, ring, scratch );
-   return clIsDefectColour( excess, shape.count <= CL_MAX_POINT_AREA[ o.radius ] );
+   return isRound ? clIsUnlikeFirefly( excess ) : clIsDefectColour( excess, shape.count <= CL_MAX_POINT_AREA[ o.radius ] );
+}
+
+/**
+ * True for a colour no firefly has: blue the strongest channel, or red clearly
+ * stronger than green (a yellow firefly in a white-balanced image has green at
+ * least 55% of red). Fireflies are yellow-green: green is the strongest
+ * channel in raw sensor colours, and green or red in balanced ones.
+ */
+function clIsUnlikeFirefly( excess )
+{
+   if ( excess.length < 3 )
+      return false;
+   const [ red, green, blue ] = excess;
+   return ( blue > red && blue > green ) || ( red > green && green < CL_MAX_POINT_COLOUR_RATIO * red );
+}
+
+/** True when a channel has two or more pixels of the region at its maximum value there (a flat, clipped top). */
+function clIsClipped( channels, w, queue, area )
+{
+   return channels.some( ch =>
+   {
+      let top = -Infinity, count = 0;
+      for ( let k = 0; k < area; ++k )
+      {
+         const v = ch[ queue[ k ] ];
+         if ( v > top ) { top = v; count = 1; }
+         else if ( v === top ) ++count;
+      }
+      return count >= 2;
+   } );
+}
+
+/**
+ * True when a region larger than the maximum area (up to CL_TRACK_AREA_FACTOR
+ * times) is a cosmic-ray track: a thin line at half maximum whose colour,
+ * summed over the whole line, is white or one colour. A track crosses
+ * photosites of every colour, so it is white overall, or changes colour along
+ * its length; a short firefly trail is yellow-green all along.
+ */
+function clIsDefectTrack( plane, w, h, x, y, queue, r, background, o, ring, scratch )
+{
+   const shape = clHalfMaxShape( plane, w, queue, r.area, background + 0.5 * ( r.peak - background ) );
+   if ( shape.count > CL_MAX_HALF_WIDTH[ o.radius ] * shape.length )
+      return false;
+   const excess = o.channels.map( ch =>
+   {
+      const bg = clRingMedian( ch, w, h, x, y, ring, scratch );
+      let sum = 0;
+      for ( let k = 0; k < r.area; ++k )
+         sum += ch[ queue[ k ] ] - bg;
+      return isFinite( sum ) ? Math.max( 0, sum ) : 0;
+   } );
+   return clIsDefectColour( excess, false );
 }
 
 /**
  * Finds cosmic-ray-like defects (sharp, small, isolated in time) in a detection plane.
  * @param {Float32Array} plane      detection plane of the frame
- * @param {object} o                { radius, sigma, kSigma, sharpness, maxArea, drift, channels }
+ * @param {object} o                { radius, noise (clNoiseMap), kSigma, sharpness, maxArea, drift, channels }
  *                                  channels: the colour planes of the frame (optional, for the colour test)
  * @param {Float32Array[]} neighbours  detection planes of the previous/next frames;
  *                                  empty: every sharp small object is a defect (hot pixel search)
@@ -340,32 +526,49 @@ function clFindDefects( plane, w, h, o, neighbours, ignore )
    const innerLinear = inner.map( p => p[ 1 ] * w + p[ 0 ] );
    const scratch = new Float64Array( outer.length );
    const state = new Uint8Array( w * h );
-   const queue = new Int32Array( o.maxArea + 1 );
-   const thr = o.kSigma * o.sigma, low = CL_LOW_SIGMAS * o.sigma;
+   const queue = new Int32Array( CL_TRACK_AREA_FACTOR * o.maxArea + 1 );
    const stats = { defects: 0, keptLarge: 0, keptSoft: 0, keptNeighbour: 0 };
+   // round blobs and tracks are judged by their colour only when the neighbouring frames can keep
+   // white stars and lamps; the hot pixel search (no neighbours) looks for single photosites only
+   const byColour = neighbours.length > 0 && o.channels && o.channels.length > 1;
    for ( let y = 0; y < h; ++y )
       for ( let x = 0; x < w; ++x )
       {
          const i = y * w + x;
-         if ( state[ i ] !== CL_STATE_FREE || ( ignore !== null && ignore[ i ] !== 0 ) || !clIsPeak( plane, w, h, x, y, inner, innerLinear, o.radius + 1, plane[ i ] - thr ) )
+         if ( state[ i ] !== CL_STATE_FREE || ( ignore !== null && ignore[ i ] !== 0 ) )
+            continue;
+         const sigma = clNoiseAt( o.noise, x, y ), thr = o.kSigma * sigma;
+         if ( !clIsPeak( plane, w, h, x, y, inner, innerLinear, o.radius + 1, plane[ i ] - thr ) || !clIsLocalMax( plane, w, h, x, y ) )
             continue;
          const v = plane[ i ];
          const ringLevel = clRingMedian( plane, w, h, x, y, inner, scratch );
          const background = clRingMedian( plane, w, h, x, y, outer, scratch );
+         // on a bright surface (a large out-of-focus firefly) shot noise is far above the noise of the tile
+         if ( !( v - background > CL_MIN_CONTRAST * ( background - clLevelAt( o.noise, x, y ) ) ) )
+            continue;
          // sharp: the inner ring carries less than 1/sharpness of the peak above the background
          if ( !( ( ringLevel - background ) * o.sharpness < v - background ) )
          {
             ++stats.keptSoft;
             continue;
          }
-         const r = clGrowRegion( plane, w, h, i, background, low, o.maxArea, state, queue );
+         const low = Math.max( CL_LOW_SIGMAS * sigma, CL_GROW_FRACTION * ( v - background ) );
+         let r = clGrowRegion( plane, w, h, i, background, low, o.maxArea, state, queue );
+         let isTrack = false;
+         if ( r.overflow && !r.touchesKept && byColour )
+         {
+            for ( let k = 0; k < r.area; ++k )
+               state[ queue[ k ] ] = CL_STATE_FREE;
+            r = clGrowRegion( plane, w, h, i, background, low, CL_TRACK_AREA_FACTOR * o.maxArea, state, queue );
+            isTrack = !r.overflow;
+         }
          let mark = CL_STATE_DEFECT;
-         if ( r.overflow )
+         if ( r.overflow || ( isTrack && !clIsDefectTrack( plane, w, h, x, y, queue, r, background, o, outer, scratch ) ) )
          {
             mark = CL_STATE_KEPT;
             ++stats.keptLarge;
          }
-         else if ( !clHasDefectShape( plane, w, h, x, y, queue, r, background, o, outer, scratch ) )
+         else if ( !isTrack && !clHasDefectShape( plane, w, h, x, y, queue, r, background, o, outer, scratch, byColour ) )
          {
             mark = CL_STATE_KEPT;   // round, or a colourful dash: a firefly
             ++stats.keptSoft;
@@ -504,6 +707,49 @@ function clAccumulate( stack, planes, exclude )
    ++stack.frames;
 }
 
+/**
+ * Repairs the pixels of a frame set in `mask` (and not in `hot`, which may be
+ * null) from that frame itself, the median of its unmasked pixels on the
+ * nearest ring around them, and adds them to the maximum. Skipping them only
+ * would leave a hole where the defect sits on light that is in this frame
+ * only (a cosmic ray on a firefly).
+ */
+function clRepairInto( stack, planes, mask, hot )
+{
+   const w = stack.width, h = stack.height;
+   const scratch = new Float64Array( 8 * CL_FILL_MAX_DISTANCE );
+   for ( let i = 0; i < mask.length; ++i )
+   {
+      if ( !mask[ i ] || ( hot !== null && hot[ i ] ) )
+         continue;
+      const x = i % w, y = ( i - x ) / w;
+      planes.forEach( ( src, c ) =>
+      {
+         const value = clRingMedianOutside( src, mask, w, h, x, y, scratch );
+         if ( value > stack.planes[ c ][ i ] )
+            stack.planes[ c ][ i ] = value;
+      } );
+   }
+}
+
+/** Median of the unmasked pixels on the nearest ring (from distance 1) that has at least 8 of them; -Infinity when none. */
+function clRingMedianOutside( plane, mask, w, h, x, y, scratch )
+{
+   for ( let d = 1; d <= CL_FILL_MAX_DISTANCE; ++d )
+   {
+      let n = 0;
+      for ( const [ dx, dy ] of clRingOffsets( d ) )
+      {
+         const qx = x + dx, qy = y + dy;
+         if ( qx >= 0 && qy >= 0 && qx < w && qy < h && !mask[ qy * w + qx ] )
+            scratch[ n++ ] = plane[ qy * w + qx ];
+      }
+      if ( n >= CL_REPAIR_SAMPLES )
+         return scratch.subarray( 0, n ).sort()[ n >> 1 ];
+   }
+   return -Infinity;
+}
+
 /** Median of composite pixels that received data on the nearest ring around (x, y); NaN when none. */
 function clFillValue( plane, counts, w, h, x, y, firstDistance )
 {
@@ -555,64 +801,10 @@ function clFinishStack( stack, radius )
    return { planes: planes, filled: filled, rejected: rejected };
 }
 
-// ----------------------------------------------------------------------------
-// Dark subtraction (on the raw CFA data, before demosaicing)
-// ----------------------------------------------------------------------------
-
-const CL_PEDESTAL_QUANTILE = 0.001;     // at most about 0.1% of the pixels fall below 0 after the dark
-const CL_PEDESTAL_STEP = 1 / 65535;     // the pedestal is a whole number of 16-bit steps
-const CL_MAX_PEDESTAL = 0.05;
-const CL_BAYER_PATTERNS = [ "RGGB", "BGGR", "GRBG", "GBRG" ];
-
-/** light - dark + pedestal as a new array, clipped at 0 (non-finite values become 0). */
-function clSubtractDark( light, dark, pedestal )
-{
-   if ( light.length !== dark.length )
-      throw new Error( "The dark does not have the size of the frame." );
-   const out = new Float32Array( light.length );
-   for ( let i = 0; i < light.length; ++i )
-   {
-      const v = light[ i ] - dark[ i ] + pedestal;
-      out[ i ] = ( v > 0 ) ? v : 0;   // NaN fails the comparison too
-   }
-   return out;
-}
-
-/**
- * Pedestal that keeps the dark-subtracted noise of a frame above 0 (like WBPP's
- * automatic pedestal): the negative CL_PEDESTAL_QUANTILE of light - dark on
- * every 4th row, rounded up to whole 16-bit steps; 0 when nothing goes negative.
- */
-function clAutoPedestal( light, dark, w, h )
-{
-   const diffs = [];
-   for ( let y = 0; y < h; y += CL_SIGMA_ROW_STRIDE )
-      for ( let x = 0; x < w; ++x )
-      {
-         const d = light[ y * w + x ] - dark[ y * w + x ];
-         if ( isFinite( d ) )
-            diffs.push( d );
-      }
-   if ( diffs.length === 0 )
-      return 0;
-   const sorted = Float64Array.from( diffs ).sort();
-   const low = sorted[ Math.floor( CL_PEDESTAL_QUANTILE * ( sorted.length - 1 ) ) ];
-   if ( !( low < 0 ) )
-      return 0;
-   return Math.min( CL_MAX_PEDESTAL, Math.ceil( -low / CL_PEDESTAL_STEP - 1e-9 ) * CL_PEDESTAL_STEP );
-}
-
-/** One of the four Bayer patterns from a property or FITS keyword value, or "" (not a Bayer CFA). */
-function clCfaPattern( value )
-{
-   const text = String( value === undefined || value === null ? "" : value ).replace( /'/g, "" ).trim().toUpperCase();
-   return ( CL_BAYER_PATTERNS.indexOf( text ) >= 0 ) ? text : "";
-}
-
 if ( typeof module !== "undefined" && module.exports )
    module.exports = {
       CL_DEFECT_SIZES, CL_DEFAULT_MAX_AREA, CL_MAX_HALF_WIDTH, CL_DEFAULTS, CL_FILL_MAX_DISTANCE,
-      clRadiusForSize, clMaxArea, clNoiseLag, clRingOffsets, clRingMedian, clRobustSigma, clDetectionPlane, clWindowMax, clIsPeak,
-      clGrowRegion, clHalfMaxShape, clColourExcess, clIsDefectColour, clHasDefectShape, clFindDefects, clDilate, clUnion, clHotMask, clCountRegions, clSampleIndices, clCreateStack, clAccumulate,
-      clFillValue, clFinishStack, clSubtractDark, clAutoPedestal, clCfaPattern
+      clRadiusForSize, clMaxArea, clNoiseLag, clRingOffsets, clRingMedian, clQuantile, clMedian, clNoiseMap, clNoiseMapOf, clTailFactor, clNoiseAt, clMaskGrowth, clLevelAt, clDetectionPlane, clWindowMax, clIsPeak, clIsLocalMax,
+      clGrowRegion, clHalfMaxShape, clColourExcess, clIsDefectColour, clHasDefectShape, clIsUnlikeFirefly, clIsClipped, clIsDefectTrack, clFindDefects, clDilate, clUnion, clHotMask, clCountRegions, clSampleIndices, clCreateStack, clAccumulate,
+      clFillValue, clFinishStack, clRepairInto
    };
