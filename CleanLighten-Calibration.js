@@ -90,19 +90,6 @@ function clSameColourMedian( plane, w, i, scratch )
    return scratch[ 4 ];
 }
 
-/** Minimum and maximum of the 8 same-colour neighbours of the interior photosite i. */
-function clSameColourRange( plane, w, i )
-{
-   const s = CL_COSMETIC_STEP, r = s * w;
-   let min = Infinity, max = -Infinity;
-   for ( const j of [ i - r - s, i - r, i - r + s, i - s, i + s, i + r - s, i + r, i + r + s ] )
-   {
-      if ( plane[ j ] < min ) min = plane[ j ];
-      if ( plane[ j ] > max ) max = plane[ j ];
-   }
-   return { min: min, max: max };
-}
-
 /** Robust noise (sigma) of each of the 4 CFA phases: MAD of pixel - same-colour median. */
 function clCfaPhaseNoise( plane, w, h, scratch )
 {
@@ -135,21 +122,34 @@ function clCosmeticCfa( plane, w, h )
    const scratch = new Float64Array( 8 );
    const noise = clCfaPhaseNoise( plane, w, h, scratch );
    const out = Float32Array.from( plane );
-   const b = CL_COSMETIC_STEP;
+   const b = CL_COSMETIC_STEP, s = CL_COSMETIC_STEP, r = s * w;
+   const limits = noise.map( sigma => CL_COSMETIC_SIGMAS * sigma );
    let corrected = 0;
    for ( let y = b; y < h - b; ++y )
-      for ( let x = b; x < w - b; ++x )
+   {
+      const evenLimit = limits[ ( y % 2 ) * 2 ], oddLimit = limits[ ( y % 2 ) * 2 + 1 ];
+      for ( let x = b, i = y * w + b; x < w - b; ++x, ++i )
       {
-         const i = y * w + x, sigma = noise[ ( y % 2 ) * 2 + ( x % 2 ) ], limit = CL_COSMETIC_SIGMAS * sigma;
-         const range = clSameColourRange( plane, w, i );
-         if ( !( plane[ i ] - range.min > limit ) && !( range.max - plane[ i ] > limit ) )
-            continue;   // cheap bound: the median is never outside the range of the neighbours
-         const median = clSameColourMedian( plane, w, i, scratch ), excess = plane[ i ] - median;
+         const v = plane[ i ], limit = ( x & 1 ) ? oddLimit : evenLimit;
+         // cheap bound first (no allocation, almost every photosite stops here):
+         // the median is never outside the range of the 8 same-colour neighbours
+         let min = plane[ i - r - s ], max = min, n;
+         n = plane[ i - r ];     if ( n < min ) min = n; else if ( n > max ) max = n;
+         n = plane[ i - r + s ]; if ( n < min ) min = n; else if ( n > max ) max = n;
+         n = plane[ i - s ];     if ( n < min ) min = n; else if ( n > max ) max = n;
+         n = plane[ i + s ];     if ( n < min ) min = n; else if ( n > max ) max = n;
+         n = plane[ i + r - s ]; if ( n < min ) min = n; else if ( n > max ) max = n;
+         n = plane[ i + r ];     if ( n < min ) min = n; else if ( n > max ) max = n;
+         n = plane[ i + r + s ]; if ( n < min ) min = n; else if ( n > max ) max = n;
+         if ( !( v - min > limit ) && !( max - v > limit ) )
+            continue;
+         const median = clSameColourMedian( plane, w, i, scratch ), excess = v - median;
          if ( !( Math.abs( excess ) > limit ) || !clIsIsolated( plane, w, h, x, y, excess, noise, scratch ) )
             continue;
          out[ i ] = median;
          ++corrected;
       }
+   }
    return { plane: out, corrected: corrected };
 }
 

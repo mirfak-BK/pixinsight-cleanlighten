@@ -45,7 +45,7 @@ Run `CleanLighten.js` (Script > Execute Script File...), add the frames **in sho
 | Sharpness | 3 | a defect is 3x brighter than its neighbours; raise it if small faint objects are lost |
 | Max defect area | 0 (auto: 8 / 20 / 40 px) | larger objects are never removed |
 | Star drift | 3 px | largest star movement from one frame to the next |
-| Hot pixels | on, 50% | a sharp defect at the same position in 50% of up to 24 sampled frames |
+| Hot pixels | on, 50% | a sharp defect at the same position in 50% of up to 24 sampled frames (not searched with dark frames: the dark and the cosmetic correction remove them) |
 | Dark frames | none | optional, see below |
 
 **Checking:** "Also save a map of the rejected pixels" writes `_rejected.xisf`; firefly trails must not appear in it.

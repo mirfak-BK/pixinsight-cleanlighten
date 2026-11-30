@@ -255,6 +255,16 @@ function clDetectionPlane( planes )
       return planes[ 0 ];
    const n = planes[ 0 ].length;
    const out = new Float32Array( n );
+   if ( planes.length === 3 )   // the usual case, without the inner loop
+   {
+      const [ a, b, c ] = planes;
+      for ( let i = 0; i < n; ++i )
+      {
+         const m = a[ i ] > b[ i ] ? a[ i ] : b[ i ];
+         out[ i ] = m > c[ i ] ? m : c[ i ];
+      }
+      return out;
+   }
    for ( let i = 0; i < n; ++i )
    {
       let m = planes[ 0 ][ i ];
@@ -315,7 +325,10 @@ function clIsPeak( plane, w, h, x, y, ring, ringLinear, d, thr )
  */
 function clIsLocalMax( plane, w, h, x, y )
 {
-   const v = plane[ y * w + x ];
+   const i = y * w + x, v = plane[ i ];
+   if ( x > 0 && y > 0 && x < w - 1 && y < h - 1 )   // interior: no bounds checks
+      return !( plane[ i - 1 ] > v || plane[ i + 1 ] > v || plane[ i - w ] > v || plane[ i + w ] > v ||
+                plane[ i - w - 1 ] > v || plane[ i - w + 1 ] > v || plane[ i + w - 1 ] > v || plane[ i + w + 1 ] > v );
    for ( let dy = -1; dy <= 1; ++dy )
       for ( let dx = -1; dx <= 1; ++dx )
       {
@@ -531,14 +544,19 @@ function clFindDefects( plane, w, h, o, neighbours, ignore )
    // round blobs and tracks are judged by their colour only when the neighbouring frames can keep
    // white stars and lamps; the hot pixel search (no neighbours) looks for single photosites only
    const byColour = neighbours.length > 0 && o.channels && o.channels.length > 1;
+   // tile of every column, so that the inner loop does not divide
+   const columnTile = Int32Array.from( { length: w }, ( _, x ) => Math.min( o.noise.cols - 1, Math.floor( x / o.noise.tile ) ) );
    for ( let y = 0; y < h; ++y )
+   {
+      const rowTile = Math.min( o.noise.rows - 1, Math.floor( y / o.noise.tile ) ) * o.noise.cols;
       for ( let x = 0; x < w; ++x )
       {
          const i = y * w + x;
          if ( state[ i ] !== CL_STATE_FREE || ( ignore !== null && ignore[ i ] !== 0 ) )
             continue;
-         const sigma = clNoiseAt( o.noise, x, y ), thr = o.kSigma * sigma;
-         if ( !clIsPeak( plane, w, h, x, y, inner, innerLinear, o.radius + 1, plane[ i ] - thr ) || !clIsLocalMax( plane, w, h, x, y ) )
+         const sigma = o.noise.sigma[ rowTile + columnTile[ x ] ], thr = o.kSigma * sigma;
+         // the local maximum test first: it stops at the first brighter neighbour, usually after one or two reads
+         if ( !clIsLocalMax( plane, w, h, x, y ) || !clIsPeak( plane, w, h, x, y, inner, innerLinear, o.radius + 1, plane[ i ] - thr ) )
             continue;
          const v = plane[ i ];
          const ringLevel = clRingMedian( plane, w, h, x, y, inner, scratch );
@@ -588,6 +606,7 @@ function clFindDefects( plane, w, h, o, neighbours, ignore )
          for ( let k = 0; k < r.area; ++k )
             state[ queue[ k ] ] = mark;
       }
+   }
    const mask = new Uint8Array( w * h );
    for ( let i = 0; i < mask.length; ++i )
       mask[ i ] = ( state[ i ] === CL_STATE_DEFECT ) ? 1 : 0;

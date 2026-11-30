@@ -267,7 +267,9 @@ function clRun( p )
       const first = read( p.files[ 0 ] );
       const width = first.width, height = first.height, channels = first.planes.length;
       const radius = clRadiusForSize( p.defectSize );
-      const hot = ( p.hotPixels && p.files.length >= 2 ) ? clFindHotPixels( p, width, height, channels, read ) : null;
+      // with a dark, hot pixels are subtracted and the rest corrected on the CFA data (clCosmeticCfa):
+      // the hot pixel search would only read up to 24 frames a second time
+      const hot = ( p.hotPixels && p.files.length >= 2 && !dark ) ? clFindHotPixels( p, width, height, channels, read ) : null;
       const stacked = clStackFrames( p, width, height, channels, hot ? hot.mask : null, read );
       const done = clFinishStack( stacked.stack, radius );
       const history = [
@@ -291,7 +293,7 @@ function clRun( p )
       return {
          tool: CL_TITLE, version: CL_VERSION, frames: p.files.length, width: width, height: height, channels: channels,
          defectSize: p.defectSize, kSigma: p.kSigma, sharpness: p.sharpness, maxArea: clMaxArea( radius, p.maxArea ),
-         drift: p.drift, hotPixels: hot ? hot.count : -1, hotSamples: hot ? hot.samples : 0,
+         drift: p.drift, hotPixels: hot ? hot.count : -1, hotSamples: hot ? hot.samples : 0, hotByDark: !!dark,
          cosmicRegions: stacked.cosmicRegions, keptLarge: stacked.keptLarge, keptNeighbour: stacked.keptNeighbour,
          filled: done.filled, output: output, map: mapOutput,
          darkFrames: dark ? dark.master.frames : 0, pedestalDN: dark ? Math.round( dark.reader.pedestal * 65535 ) : 0,
@@ -330,7 +332,10 @@ function clReportHtml( s )
 {
    let html = format( clMsg( "resultHeader" ), s.frames, s.width, s.height, s.channels, s.seconds );
    html += format( clMsg( "resultCosmic" ), s.cosmicRegions, s.keptLarge, s.keptNeighbour );
-   html += ( s.hotPixels >= 0 ) ? format( clMsg( "resultHot" ), s.hotPixels, s.hotSamples ) : clMsg( "resultHotOff" );
+   if ( s.hotPixels >= 0 )
+      html += format( clMsg( "resultHot" ), s.hotPixels, s.hotSamples );
+   else
+      html += s.hotByDark ? clMsg( "resultHotDark" ) : clMsg( "resultHotOff" );
    if ( s.darkFrames > 0 )
       html += format( clMsg( "resultDark" ), s.darkFrames, s.pedestalDN, s.cosmeticPixels );
    if ( s.masterDark )
